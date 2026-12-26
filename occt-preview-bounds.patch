@@ -1,0 +1,134 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5e1568d..944a058 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,3 +1,4 @@
++# Modified by Bots Make It, 2026-12-26: hard memory cap and worker-only build flags.
+ cmake_minimum_required (VERSION 3.6)
+ 
+ set_property (GLOBAL PROPERTY USE_FOLDERS ON)
+@@ -318,6 +319,9 @@ if (${EMSCRIPTEN})
+ 	target_link_options (OcctImportJS PUBLIC -sEXPORT_NAME='occtimportjs')
+ 	target_link_options (OcctImportJS PUBLIC -sSTACK_SIZE=10MB)
+ 	target_link_options (OcctImportJS PUBLIC -sALLOW_MEMORY_GROWTH=1 --no-heap-copy)
++	# Fixed worker-preview build: bound the actual WASM memory, not only JS output.
++	target_link_options (OcctImportJS PUBLIC -sINITIAL_MEMORY=32MB -sMAXIMUM_MEMORY=128MB -sABORTING_MALLOC=1)
++	target_link_options (OcctImportJS PUBLIC -sDYNAMIC_EXECUTION=0 -sENVIRONMENT=worker)
+ 	target_link_options (OcctImportJS PUBLIC -fwasm-exceptions)
+ 	
+ 	# to check for memory errors
+diff --git a/occt-import-js/src/js-interface.cpp b/occt-import-js/src/js-interface.cpp
+index bb382e8..b7bd488 100644
+--- a/occt-import-js/src/js-interface.cpp
++++ b/occt-import-js/src/js-interface.cpp
+@@ -1,3 +1,4 @@
++// Modified by Bots Make It, 2026-12-26: bound preview input/output allocations.
+ #ifdef EMSCRIPTEN
+ 
+ #include "js-interface.hpp"
+@@ -5,19 +6,38 @@
+ #include "importer-iges.hpp"
+ #include "importer-brep.hpp"
+ #include <emscripten/bind.h>
++#include <stdexcept>
++#include <cmath>
++
++// Bound browser-facing allocations before creating JS values. The native heap
++// and wall time are independently bounded by the compiled WASM and worker.
++static void CountPreviewValue (int& count, int limit)
++{
++    if (++count > limit) {
++        throw std::length_error ("CAD preview limit exceeded");
++    }
++}
++
++static std::string PreviewName (const std::string& value)
++{
++    return value.substr (0, 128);
++}
+ 
+ class HierarchyWriter
+ {
+ public:
+     HierarchyWriter (emscripten::val& meshesArr) :
+         mMeshesArr (meshesArr),
+-        mMeshCount (0)
++        mMeshCount (0), mNodeCount (0), mFaceCount (0),
++        mVertexCount (0), mNormalCount (0), mTriangleCount (0)
+     {
+     }
+ 
+-    void WriteNode (const NodePtr& node, emscripten::val& nodeObj)
++    void WriteNode (const NodePtr& node, emscripten::val& nodeObj, int depth = 0)
+     {
+-        nodeObj.set ("name", node->GetName ());
++        CountPreviewValue (mNodeCount, 2048);
++        if (depth > 48) throw std::length_error ("CAD preview depth exceeded");
++        nodeObj.set ("name", PreviewName (node->GetName ()));
+ 
+         emscripten::val nodeMeshesArr (emscripten::val::array ());
+         WriteMeshes (node, nodeMeshesArr);
+@@ -28,7 +48,7 @@ public:
+         for (int childIndex = 0; childIndex < children.size (); childIndex++) {
+             const NodePtr& child = children[childIndex];
+             emscripten::val childNodeObj (emscripten::val::object ());
+-            WriteNode (child, childNodeObj);
++            WriteNode (child, childNodeObj, depth + 1);
+             childrenArr.set (childIndex, childNodeObj);
+         }
+         nodeObj.set ("children", childrenArr);
+@@ -43,8 +63,9 @@ private:
+ 
+         int nodeMeshCount = 0;
+         node->EnumerateMeshes ([&](const Mesh& mesh) {
++            if (mMeshCount >= 512) throw std::length_error ("CAD preview mesh limit exceeded");
+             emscripten::val meshObj (emscripten::val::object ());
+-            meshObj.set ("name", mesh.GetName ());
++            meshObj.set ("name", PreviewName (mesh.GetName ()));
+ 
+             int vertexCount = 0;
+             int normalCount = 0;
+@@ -57,21 +78,26 @@ private:
+             emscripten::val brepFaceArr (emscripten::val::array ());
+ 
+             mesh.EnumerateFaces ([&](const Face& face) {
++                CountPreviewValue (mFaceCount, 20000);
+                 int triangleOffset = triangleCount;
+                 int vertexOffset = vertexCount;
+                 face.EnumerateVertices ([&](double x, double y, double z) {
++                    CountPreviewValue (mVertexCount, 150000);
++                    if (!std::isfinite (x) || !std::isfinite (y) || !std::isfinite (z)) throw std::runtime_error ("Invalid CAD preview vertex");
+                     positionArr.set (vertexCount * 3, x);
+                     positionArr.set (vertexCount * 3 + 1, y);
+                     positionArr.set (vertexCount * 3 + 2, z);
+                     vertexCount += 1;
+                 });
+                 face.EnumerateNormals ([&](double x, double y, double z) {
++                    CountPreviewValue (mNormalCount, 150000);
+                     normalArr.set (normalCount * 3, x);
+                     normalArr.set (normalCount * 3 + 1, y);
+                     normalArr.set (normalCount * 3 + 2, z);
+                     normalCount += 1;
+                 });
+                 face.EnumerateTriangles ([&](int v0, int v1, int v2) {
++                    CountPreviewValue (mTriangleCount, 300000);
+                     indexArr.set (triangleCount * 3, vertexOffset + v0);
+                     indexArr.set (triangleCount * 3 + 1, vertexOffset + v1);
+                     indexArr.set (triangleCount * 3 + 2, vertexOffset + v2);
+@@ -132,6 +158,7 @@ private:
+ 
+     emscripten::val& mMeshesArr;
+     int mMeshCount;
++    int mNodeCount, mFaceCount, mVertexCount, mNormalCount, mTriangleCount;
+ };
+ 
+ static void EnumerateNodeMeshes (const NodePtr& node, const std::function<void (const Mesh&)>& onMesh)
+@@ -149,6 +176,8 @@ static emscripten::val ImportFile (ImporterPtr importer, const emscripten::val&
+ {
+     emscripten::val resultObj (emscripten::val::object ());
+ 
++    const unsigned size = buffer["length"].as<unsigned> ();
++    if (size == 0 || size > 4 * 1024 * 1024) throw std::length_error ("CAD preview file limit exceeded");
+     const std::vector<uint8_t>& bufferArr = emscripten::vecFromJSArray<std::uint8_t> (buffer);
+     Importer::Result importResult = importer->LoadFile (bufferArr, params);
+     resultObj.set ("success", importResult == Importer::Result::Success);

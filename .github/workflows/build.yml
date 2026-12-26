@@ -1,0 +1,64 @@
+# Public code-only build repository. Candidate artifacts are not production releases.
+# No customer/test-order file or credentials in this workflow; never run from app upload.
+name: Pinned bounded STEP preview library build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Fetch exact audited source and apply reviewed patch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init library
+          git -C library remote add origin https://github.com/kovacsv/occt-import-js.git
+          git -C library fetch --depth=1 origin c2148e54b456b571238d35cac037d304053d64b2
+          if ($LASTEXITCODE -ne 0) { throw "source fetch failed" }
+          git -C library checkout --detach FETCH_HEAD
+          git -C library submodule update --init --recursive --depth=1
+          if ($LASTEXITCODE -ne 0) { throw "submodule fetch failed" }
+          if ((git -C library rev-parse HEAD).Trim() -ne 'c2148e54b456b571238d35cac037d304053d64b2') { throw 'source ref mismatch' }
+          if ((git -C library/occt rev-parse HEAD).Trim() -ne 'd2abb6d844231cb8f29be6894440874a4700e4a5') { throw 'OCCT ref mismatch' }
+          git -C library apply --check "$env:GITHUB_WORKSPACE/occt-preview-bounds.patch"
+          git -C library apply "$env:GITHUB_WORKSPACE/occt-preview-bounds.patch"
+          if ($LASTEXITCODE -ne 0) { throw 'patch apply failed' }
+          New-Item -ItemType Directory -Force library/build/wasm | Out-Null
+          git init library/build/wasm/emsdk
+          git -C library/build/wasm/emsdk remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C library/build/wasm/emsdk fetch --depth=1 origin a36df02dc438e8b02f91122a4c62eeecb6784272
+          if ($LASTEXITCODE -ne 0) { throw "SDK fetch failed" }
+          git -C library/build/wasm/emsdk checkout --detach FETCH_HEAD
+          if ((git -C library/build/wasm/emsdk rev-parse HEAD).Trim() -ne 'a36df02dc438e8b02f91122a4c62eeecb6784272') { throw 'SDK ref mismatch' }
+      - name: Install original pinned SDK in ephemeral runner and compile
+        shell: cmd
+        working-directory: library
+        run: |
+          call build\wasm\emsdk\emsdk.bat install 3.1.69 || exit /b 1
+          call build\wasm\emsdk\emsdk.bat activate 3.1.69 || exit /b 1
+          call build\wasm\emsdk\emsdk.bat install mingw-7.1.0-64bit || exit /b 1
+          call build\wasm\emsdk\emsdk.bat activate mingw-7.1.0-64bit || exit /b 1
+          call tools\build_wasm_win.bat Release || exit /b 1
+      - name: Check hard WASM memory bound and record exact output hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python verify-wasm-memory.py library/build/wasm/Release/occt-import-js.wasm
+          if ($LASTEXITCODE -ne 0) { throw 'WASM memory verification failed' }
+          New-Item -ItemType Directory -Force candidate | Out-Null
+          Copy-Item library/build/wasm/Release/occt-import-js.js,library/build/wasm/Release/occt-import-js.wasm candidate
+          Copy-Item occt-preview-bounds.patch,verify-wasm-memory.py,LICENSE.md,LICENSE_LGPL_21.txt,OCCT_LGPL_EXCEPTION.txt,README.md candidate
+          Get-FileHash -Algorithm SHA256 candidate/occt-import-js.* | Format-List | Out-File candidate/SHA256.txt
+          # Transport candidate only. NOT a release or publish gate.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unapproved-step-preview-build
+          path: candidate
+          retention-days: 1
+          if-no-files-found: error

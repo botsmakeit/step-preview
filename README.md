@@ -1,0 +1,17 @@
+# Bounded STEP preview build
+
+This experimental, public code-only repository reproduces a resource-bounded Open CASCADE STEP tessellation library for browser workers. It does not contain application source, customer files, hosted conversion services, credentials or production approvals. Artifacts are unapproved build candidates, not a released product. The workflow is manually dispatched on a standard public GitHub-hosted runner.
+
+## Source and notices
+
+Based on [occt-import-js](https://github.com/kovacsv/occt-import-js/tree/c2148e54b456b571238d35cac037d304053d64b2) by Viktor Kovacs and contributors (LGPL 2.1), with [Open CASCADE Technology](https://github.com/Open-Cascade-SAS/OCCT/tree/d2abb6d844231cb8f29be6894440874a4700e4a5) (LGPL 2.1 plus its specific OCCT exception). Retained `LICENSE.md`, `LICENSE_LGPL_21.txt` and `OCCT_LGPL_EXCEPTION.txt`. The original exact upstream revision and its recursively pinned source tree are accessible via `upstream`; `occt-preview-bounds.patch` is the complete modification to that source, licensed LGPL 2.1. The accompanying build recipe and memory check are licensed LGPL 2.1. Modified files have resource-limit and worker-only flags; original geometry is not changed. No warranty. This library is separate from application code; recipients can replace the matching library and rebuild it from source.
+
+## Rebuild or replace the library
+
+Use the exact original wrapper and recursive dependency source, not a floating release. Check out `c2148e54b456b571238d35cac037d304053d64b2`, and its OCCT source gitlink `d2abb6d844231cb8f29be6894440874a4700e4a5`. Apply `occt-preview-bounds.patch` to that wrapper. The pinned Windows build is defined in `.github/workflows/build.yml` (SDK commit `a36df02dc438e8b02f91122a4c62eeecb6784272`, Emscripten 3.1.69); the upstream Windows build script compiles Release. Result is two files, `occt-import-js.js` and `occt-import-js.wasm`. The replacement interface is the separately loaded upstream module factory `occtimportjs` and `ReadStepFile(Uint8Array, parameters)`; supply exact WASM binary bytes to the worker. Use the same input/output protocol to replace the library with one's compatible modified build. Verify the binary's memory maximum with `python verify-wasm-memory.py <file.wasm>`. No customer source is necessary to build this library.
+
+Full corresponding modified library source is the recursively pinned upstream tree plus exact source patch and build recipe included here. Any subsequent actual distribution should retain the notices, accessible complete corresponding source and practical compatible replacement path alongside the binary; no public runtime distribution is approved by a candidate CI artifact. The test qualification includes browser strict CSP, real geometry on separately authored synthetic fixtures, resource bounds, malformed input, cancellation and no network/partial-output fallback.
+
+## Limits and failure
+
+Proposed 4 MiB STEP input, 128 MiB maximum nonshared WASM memory, worker-only execution without dynamic JS evaluation, bounded output nodes/meshes/faces/vertices/triangles. These are build constraints, not evidence of compatibility or physical accuracy. Actual browser/worker qualification must pass before any product integration. Compiling a candidate and verifying a memory section do not establish that the generated wrapper is CSP-compatible, secure or appropriate for arbitrary models.
