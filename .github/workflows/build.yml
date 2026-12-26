@@ -22,6 +22,8 @@ jobs:
           git -C library fetch --depth=1 origin c2148e54b456b571238d35cac037d304053d64b2
           if ($LASTEXITCODE -ne 0) { throw "source fetch failed" }
           git -C library checkout --detach FETCH_HEAD
+          # Exact original gitlink, fetched from the official GitHub mirror (old host no longer resolves).
+          git -C library config submodule.occt.url https://github.com/Open-Cascade-SAS/OCCT.git
           git -C library submodule update --init --recursive --depth=1
           if ($LASTEXITCODE -ne 0) { throw "submodule fetch failed" }
           if ((git -C library rev-parse HEAD).Trim() -ne 'c2148e54b456b571238d35cac037d304053d64b2') { throw 'source ref mismatch' }
