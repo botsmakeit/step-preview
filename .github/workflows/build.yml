@@ -46,6 +46,8 @@ jobs:
           call build\wasm\emsdk\emsdk.bat activate 3.1.69 || exit /b 1
           call build\wasm\emsdk\emsdk.bat install mingw-7.1.0-64bit || exit /b 1
           call build\wasm\emsdk\emsdk.bat activate mingw-7.1.0-64bit || exit /b 1
+          rem The upstream make call is serial by default. Keep all source/flags; schedule 3 independent compile jobs.
+          set "MAKEFLAGS=-j3"
           call tools\build_wasm_win.bat Release || exit /b 1
       - name: Check hard WASM memory bound and record exact output hashes
         shell: pwsh
